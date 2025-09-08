@@ -7,6 +7,7 @@ const math = std.math;
 const mem = std.mem;
 const isPowerOfTwo = math.isPowerOfTwo;
 const Allocator = mem.Allocator;
+const Alignment = mem.Alignment;
 
 pub const Log2Size = math.Log2Int(usize);
 
@@ -59,29 +60,30 @@ pub fn Buddy2Allocator(comptime config: Config) type {
             return .{
                 .ptr = self,
                 .vtable = &.{
-                    .alloc = alloc,
-                    .resize = resize,
-                    .free = free,
+                    .alloc = &alloc,
+                    .resize = &resize,
+                    .remap = &remap,
+                    .free = &free,
                 },
             };
         }
 
-        fn alloc(ctx: *anyopaque, len: usize, log2_ptr_align: u8, ret_addr: usize) ?[*]u8 {
+        fn alloc(ctx: *anyopaque, len: usize, alignment: Alignment, ret_addr: usize) ?[*]u8 {
             _ = ret_addr;
             const self: *Self = @ptrCast(@alignCast(ctx));
-            const ptr = self.alignedAlloc(len, log2_ptr_align);
+            const ptr = self.alignedAlloc(len, alignment);
             if (config.verbose_log and ptr != null) {
                 log.info("alloc {d} bytes at {*}", .{ len, ptr.? });
             }
             return ptr;
         }
 
-        fn alignedAlloc(self: *Self, len: usize, log2_ptr_align: u8) ?[*]u8 {
-            const alignment = @as(usize, 1) << @as(Allocator.Log2Align, @intCast(log2_ptr_align));
+        fn alignedAlloc(self: *Self, len: usize, alignment: Alignment) ?[*]u8 {
+            const align_bytes: usize = alignment.toByteUnits();
 
-            const unaligned_ptr = @as([*]u8, @ptrCast(self.unalignedAlloc(len + alignment - 1) orelse return null));
+            const unaligned_ptr = @as([*]u8, @ptrCast(self.unalignedAlloc(len + align_bytes - 1) orelse return null));
             const unaligned_addr = @intFromPtr(unaligned_ptr);
-            const aligned_addr = mem.alignForward(usize, unaligned_addr, alignment);
+            const aligned_addr = mem.alignForward(usize, unaligned_addr, align_bytes);
 
             return unaligned_ptr + (aligned_addr - unaligned_addr);
         }
@@ -91,8 +93,8 @@ pub fn Buddy2Allocator(comptime config: Config) type {
             return @ptrFromInt(@intFromPtr(self.bytes.ptr) + offset);
         }
 
-        fn resize(ctx: *anyopaque, buf: []u8, log2_old_align: u8, new_len: usize, ret_addr: usize) bool {
-            _ = log2_old_align;
+        fn resize(ctx: *anyopaque, buf: []u8, alignment: Alignment, new_len: usize, ret_addr: usize) bool {
+            _ = alignment;
             _ = ret_addr;
             const self: *Self = @ptrCast(@alignCast(ctx));
             const ok = new_len <= self.alignedAllocSize(buf.ptr);
@@ -102,6 +104,13 @@ pub fn Buddy2Allocator(comptime config: Config) type {
                 });
             }
             return ok;
+        }
+
+        fn remap(ctx: *anyopaque, buf: []u8, alignment: Alignment, new_len: usize, ret_addr: usize) ?[*]u8 {
+            if (resize(ctx, buf, alignment, new_len, ret_addr)) {
+                return buf.ptr;
+            }
+            return null;
         }
 
         fn alignedAllocSize(self: *Self, ptr: [*]u8) usize {
@@ -114,8 +123,8 @@ pub fn Buddy2Allocator(comptime config: Config) type {
             return unaligned_size - (aligned_offset - unaligned_offset);
         }
 
-        fn free(ctx: *anyopaque, buf: []u8, log2_old_align: u8, ret_addr: usize) void {
-            _ = log2_old_align;
+        fn free(ctx: *anyopaque, buf: []u8, alignment: Alignment, ret_addr: usize) void {
+            _ = alignment;
             _ = ret_addr;
             const self: *Self = @ptrCast(@alignCast(ctx));
             if (config.verbose_log) {
